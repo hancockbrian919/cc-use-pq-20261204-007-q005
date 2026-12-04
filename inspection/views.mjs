@@ -9,6 +9,7 @@ import { actorOf, mayInspect, permit, poolOf } from '../trust/scope.mjs';
 import { slotCustody } from './custody.mjs';
 import { previewImpact } from './impact.mjs';
 import { proofView } from './trial-proof.mjs';
+import { inspectionDossier, dossierViewNames } from './dossier.mjs';
 
 function scope(state, actor, pool) {
   ensure(mayInspect(state, actor, pool), 'scope', '不能查看此班组的办理记录');
@@ -101,6 +102,7 @@ function releaseEvidence(state, actor, raw, at) {
   fields(raw, ['release']);
   permit(state, actor, 'auditor');
   const release = releaseOf(state, raw.release);
+  if (release.mode === 'itemized') return inspectionDossier(state, actor, raw, at);
   const supplier = keyOf(state, release.supplier);
   const inspector = keyOf(state, release.inspector);
   authenticate(release.artifact, supplier.publicKey, 'supplier');
@@ -145,6 +147,27 @@ const views = {
   station: stationView, plan: planView, plans: plansView, 'pool-load': loadView,
   'slot-custody': slotCustody, 'station-isolations': isolationView, 'trial-proof': proofView, 'preview-impact': previewImpact,
   eligibility: eligible, 'release-evidence': releaseEvidence,
+  ...dossierViewNames,
+  // 别名：同一套检验档案接口的常用叫法
+  'report-dossier': dossierViewNames['inspection-dossier'],
+  'release-inspection': dossierViewNames['inspection-dossier'],
+  'inspection-report': dossierViewNames['inspection-dossier'],
+  'release-dossier': dossierViewNames['inspection-dossier'],
+  inspection: dossierViewNames['inspection-dossier'],
+  evaluate: dossierViewNames['evaluate-inspection'],
+  'evaluate-inspection-combination': dossierViewNames['evaluate-inspection'],
+  'inspection-evaluation': dossierViewNames['evaluate-inspection'],
+  combination: dossierViewNames['evaluate-inspection'],
+  'inspection-rules-list': dossierViewNames['inspection-rules'],
+  rules: dossierViewNames['inspection-rules'],
+  'inspector-grants': dossierViewNames['inspection-grants'],
+  'inspector-qualifications': dossierViewNames['inspection-grants'],
+  qualifications: dossierViewNames['inspection-grants'],
+  'grant-list': dossierViewNames['inspection-grants'],
+  'report-list': dossierViewNames['inspection-reports'],
+  'inspection-report-list': dossierViewNames['inspection-reports'],
+  'item-reports': dossierViewNames['inspection-reports'],
+  reports: dossierViewNames['inspection-reports'],
 };
 
 export function query(state, actor, document, current) {

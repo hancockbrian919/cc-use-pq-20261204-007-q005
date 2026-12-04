@@ -5,7 +5,6 @@ import { familyOf, permit, readThresholds } from '../trust/scope.mjs';
 import { keyOf, trustedEnvelope } from '../trust/keys.mjs';
 
 const checks = ['isolation', 'format', 'startup'];
-
 function parseReport(raw) {
   fields(raw, ['release', 'manifest', 'signedAt', 'baseline', 'measurements', 'checks', 'note']);
   const checklist = list(raw.checks, 3, 3, (row) => {
@@ -38,15 +37,51 @@ export function acceptRelease(state, actor, raw, ctx) {
   ensure(supplier.fingerprint !== verifier.fingerprint, 'report_independence', '供应方与检验方必须独立');
   ensure(!Object.values(state.releases).some((r) => r.family === manifest.family && r.version === manifest.version),
     'version_reused', '此台架族的版本号已登记');
-  const release = { ...manifest, received: ctx.now, supplier: supplier.id, inspector: verifier.id,
-    artifact, inspection, report, quarantine: null };
+  const release = { ...manifest, received: ctx.now, registeredBy: actor, supplier: supplier.id, inspector: verifier.id,
+    artifact, inspection, report, quarantine: null, mode: 'whole', reportIds: [], certifications: [], certification: null };
   state.releases[release.id] = release;
   return { id: release.id, version: release.version, manifest: release.digest };
 }
 
+/** Register only the supplier-signed exact manifest. Itemized independent
+ *  reports are attached later through submit-report and the combination is
+ *  certified separately by an independent approver. */
+export function registerManifest(state, actor, raw, ctx) {
+  fields(raw, ['kind', 'artifact']);
+  permit(state, actor, 'admin');
+  const artifact = parseEnvelope(raw.artifact);
+  const manifest = parseManifest(artifact.body);
+  const family = familyOf(state, manifest.family);
+  ensure(manifest.id === ctx.request, 'release_identity', '登记请求号应与清单版本代号一致');
+  const supplier = trustedEnvelope(state, artifact, 'supplier', family.id, manifest.signedAt, ctx.now);
+  ensure(!Object.values(state.releases).some((r) => r.family === manifest.family && r.version === manifest.version),
+    'version_reused', '此台架族的版本号已登记');
+  const release = { ...manifest, received: ctx.now, registeredBy: actor, supplier: supplier.id, inspector: null,
+    artifact, inspection: null, report: null, quarantine: null, mode: 'itemized',
+    reportIds: [], certifications: [], certification: null };
+  state.releases[release.id] = release;
+  return { id: release.id, version: release.version, manifest: release.digest, mode: 'itemized',
+    status: 'manifest-registered' };
+}
+
 export function releaseAvailable(state, release) {
-  return Boolean(release && !release.quarantine && !keyOf(state, release.supplier).withdrawal &&
-    !keyOf(state, release.inspector).withdrawal);
+  if (!release || release.quarantine) return false;
+  if (!keyOf(state, release.supplier) || keyOf(state, release.supplier).withdrawal) return false;
+  if (release.mode === 'itemized') {
+    if (!release.certification) return false;
+    const cert = (release.certifications ?? []).find((row) => row.id === release.certification);
+    if (!cert || cert.status !== 'active') return false;
+    return cert.reports.every((id) => {
+      const report = state.reports?.[id];
+      if (!report || report.withdrawal) return false;
+      const key = state.keys?.[report.key];
+      if (!key || key.withdrawal) return false;
+      const grant = state.grants?.[report.grant];
+      if (grant?.withdrawal) return false;
+      return true;
+    });
+  }
+  return Boolean(release.inspector && !keyOf(state, release.inspector).withdrawal);
 }
 
 export function suspendRelease(state, actor, raw, ctx) {

@@ -1,12 +1,13 @@
 import { freezePlan, planOf, planLive } from '../campaign/plan.mjs';
 import { releaseAvailable, releaseOf, suspendRelease } from '../catalog/releases.mjs';
+import { invalidateActiveCert, invalidateCurrentCert } from '../inspection/engine.mjs';
 import { ensure, fields, own, page, phrase } from '../protocol/value.mjs';
 import { stationKeyUsable, availableSlot, stationOf, stationRole } from '../stations/slots.mjs';
 import { withdrawKey } from '../trust/keys.mjs';
 import { permit, poolOf } from '../trust/scope.mjs';
 import { protectActiveSlot, unwind } from './recovery.mjs';
 
-function impact(state, actor, ctx, cause, affected = new Set(), stationKey = null) {
+export function impact(state, actor, ctx, cause, affected = new Set(), stationKey = null) {
   const work = [];
   for (const plan of Object.values(state.plans)) {
     if (affected.has(plan.release) && freezePlan(plan, actor, ctx.now, cause.code, cause.note)) work.push(plan.id);
@@ -38,8 +39,19 @@ export function quarantineRelease(state, actor, raw, ctx) {
 
 export function quarantineKey(state, actor, raw, ctx) {
   const key = withdrawKey(state, actor, raw, ctx);
-  const affected = Object.values(state.releases).filter((entry) => entry.supplier === key.id || entry.inspector === key.id);
-  const releaseIds = affected.map((entry) => entry.id).sort();
+  const legacy = Object.values(state.releases).filter((entry) => entry.supplier === key.id || entry.inspector === key.id);
+  const reportIds = Object.values(state.reports ?? {}).filter((report) => report.key === key.id).map((report) => report.id);
+  const reportReleases = [...new Set(reportIds.map((id) => state.reports[id].release))];
+  const releaseIds = [...new Set([...legacy.map((entry) => entry.id), ...reportReleases])].sort();
+  for (const releaseId of releaseIds) {
+    const release = state.releases[releaseId];
+    if (release?.mode !== 'itemized') continue;
+    if (release.supplier === key.id) {
+      invalidateActiveCert(state, release, actor, ctx.now, key.withdrawal.reason, 'key-withdrawn');
+    } else {
+      invalidateCurrentCert(state, release, reportIds, actor, ctx.now, key.withdrawal.reason, 'key-withdrawn');
+    }
+  }
   const cause = { code: 'key-withdrawn', note: key.withdrawal.reason };
   return { key: key.id, releases: releaseIds,
     ...impact(state, actor, ctx, cause, new Set(releaseIds), key.purpose === 'station' ? key.id : null) };

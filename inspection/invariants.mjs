@@ -1,7 +1,9 @@
 import { releaseAvailable } from '../catalog/releases.mjs';
-import { availableSlot } from '../stations/slots.mjs';
+import { authenticate } from '../protocol/signature.mjs';
 import { own, stamp } from '../protocol/value.mjs';
+import { availableSlot } from '../stations/slots.mjs';
 import { permit } from '../trust/scope.mjs';
+import { ITEM_CHECKS, evaluateCombination } from './engine.mjs';
 import { floorHistory } from './custody.mjs';
 
 function stationIssues(state, station, expectedFloor, issue) {
@@ -75,6 +77,72 @@ function planIssues(state, plan, issue) {
   }
 }
 
+function inspectionIssues(state, issue) {
+  for (const rule of Object.values(state.rules ?? {})) {
+    for (const [family, req] of Object.entries(rule.families ?? {})) {
+      if (!state.roster.families[family] || !Array.isArray(req.items) ||
+        req.items.some((item) => !ITEM_CHECKS.includes(item)) || req.items.length === 0 ||
+        !Array.isArray(req.conflicts) || req.conflicts.some((pair) =>
+          !Array.isArray(pair) || pair.length !== 2 || pair.some((item) => !req.items.includes(item)) || pair[0] === pair[1])) {
+        issue(rule.id)('inspection_rule');
+      }
+    }
+  }
+  for (const grant of Object.values(state.grants ?? {})) {
+    const key = own(state.keys, grant.key);
+    if (!key || key.purpose !== 'inspector' || !Array.isArray(grant.items) ||
+      grant.items.some((item) => !ITEM_CHECKS.includes(item)) || !Array.isArray(grant.families) ||
+      grant.families.some((family) => !state.roster.families[family]) ||
+      !(grant.starts < grant.ends)) {
+      issue(grant.id)('inspection_grant');
+    }
+  }
+  for (const report of Object.values(state.reports ?? {})) {
+    const release = own(state.releases, report.release);
+    const key = own(state.keys, report.key);
+    const grant = own(state.grants, report.grant);
+    if (!release || !key || key.purpose !== 'inspector' || !grant || grant.key !== report.key ||
+      release.digest !== report.digest) {
+      issue(report.id)('report_binding');
+      continue;
+    }
+    try {
+      authenticate(report.envelope, key.publicKey, 'inspector');
+    } catch {
+      issue(report.id)('report_signature');
+    }
+    if (report.withdrawal && (!report.withdrawal.at || !report.withdrawal.actor)) issue(report.id)('report_withdrawal');
+  }
+  for (const release of Object.values(state.releases)) {
+    if (release.mode !== 'itemized') continue;
+    for (const id of release.reportIds ?? []) {
+      const report = own(state.reports, id);
+      if (!report || report.release !== release.id) issue(release.id)('dossier_membership');
+    }
+    const certs = release.certifications ?? [];
+    for (const cert of certs) {
+      for (const id of cert.reports ?? []) {
+        const report = own(state.reports, id);
+        if (!report || report.release !== release.id) issue(cert.id)('certification_membership');
+      }
+      if (cert.status === 'active') {
+        if (release.certification !== cert.id) issue(cert.id)('certification_pointer');
+        const result = evaluateCombination(state, release, cert.at ?? state.now,
+          { ruleId: cert.rule, selection: cert.selection ?? null });
+        if (!result.compliant || result.fingerprint !== cert.fingerprint) issue(cert.id)('certification_basis');
+      } else if (cert.status === 'invalidated' && release.certification === cert.id) {
+        issue(cert.id)('certification_pointer');
+      }
+    }
+    if (release.certification && !certs.some((cert) => cert.id === release.certification && cert.status === 'active')) {
+      issue(release.id)('certification_pointer');
+    }
+    if (!release.quarantine && release.certification && !releaseAvailable(state, release)) {
+      issue(release.id)('certification_unavailable');
+    }
+  }
+}
+
 export function inspectState(state, actor) {
   permit(state, actor, 'auditor');
   const issues = [];
@@ -84,6 +152,7 @@ export function inspectState(state, actor) {
     stationIssues(state, station, highest.get(station.id) ?? 0, collect(station.id));
   }
   for (const plan of Object.values(state.plans)) planIssues(state, plan, collect(plan.id));
+  inspectionIssues(state, collect);
   for (const isolation of Object.values(state.isolations)) {
     const station = own(state.stations, isolation.station);
     const current = station?.isolation === isolation.id;

@@ -74,3 +74,66 @@ export function directory(work) {
   const path = mkdtempSync(join(tmpdir(), 'bench-custody-'));
   try { return work(path); } finally { rmSync(path, { force: true, recursive: true }); }
 }
+
+// --- 分项检验报告（多单位、多资质、回避组合）辅助材料 ---
+
+export const itemChecks = ['isolation', 'format', 'startup'];
+
+export function defaultBundle(id, version, options = {}) {
+  const buffers = Object.entries({ 'routing.cfg': '合成配置 ' + id, 'test/markers.cfg': '场景占位 ' + version })
+    .map(([path, text]) => [path, Buffer.from(text)]);
+  const files = buffers.map(([path, buffer]) => ({ path, bytes: buffer.length, sha256: checksum(buffer) }));
+  const manifest = { id, family: 'link-bench', version, creator: '合成试制组', signedAt: at(5), files, ...options.manifest };
+  return { manifest, files: buffers.map(([path, buffer]) => ({ path, content: buffer.toString('base64') })), meta: files };
+}
+
+export function manifestRegistration(id, version, supplier, options = {}) {
+  const bundle = defaultBundle(id, version, options);
+  const digest = stamp(bundle.manifest);
+  return { action: { kind: 'register-manifest', artifact: evidence(supplier, 'supplier', bundle.manifest) },
+    manifest: bundle.manifest, files: bundle.files, digest };
+}
+
+export function ruleMaterial(families, note = '已核准的分项检验规则') {
+  return { kind: 'register-rule', families, note };
+}
+
+export const linkRule = (overrides = {}) => ruleMaterial([
+  { family: 'link-bench', items: ['isolation', 'format', 'startup'],
+    conflicts: [['isolation', 'startup'], ['format', 'startup']], ...overrides },
+]);
+
+export function grantMaterial(key, options = {}) {
+  return {
+    kind: 'grant-inspection', key: key.id,
+    party: options.party ?? key.id,
+    person: options.person === undefined ? null : options.person,
+    items: options.items ?? ['isolation', 'format', 'startup'],
+    families: options.families ?? ['link-bench'],
+    starts: options.starts ?? at(7), ends: options.ends ?? at(3600),
+    note: options.note ?? '管理员核准检验项、适用范围与有效窗口',
+  };
+}
+
+export function itemReportBody(options) {
+  const { id, manifest, digest, items, signedAt = at(9), inspector = 'detective-one',
+    protocol = { id: 'proc-synth-inspect', version: 1 }, note = '合成分项检测的实际记录', party } = options;
+  return { id, manifest, digest, protocol, signedAt, inspector, items, note, ...(party ? { party } : {}) };
+}
+
+export function itemResult(check, passed = true, extra = {}) {
+  const content = {
+    isolation: { detail: '配置归属与隔离通道核验一致，未发现串族', metrics: { latency: 19, loss: 2 } },
+    format: { detail: '清单条目、字节数与摘要逐项核对通过', record: checksum(Buffer.from('format-record-' + check)) },
+    startup: { detail: '台架试启质量达标，时延与丢失率在阈值内', metrics: { latency: 21, loss: 1 } },
+  }[check] ?? { detail: '分项检测记录' };
+  return { check, passed, ...content, ...extra };
+}
+
+export function reportSubmission(key, body) {
+  return { kind: 'submit-report', report: evidence(key, 'inspector', body) };
+}
+
+export function certifyMaterial(release, fingerprint, note = '独立人员按核准规则签发', extra = {}) {
+  return { kind: 'certify-release', release, fingerprint, note, ...extra };
+}

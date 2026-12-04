@@ -74,6 +74,22 @@ export function mayInspect(state, actor, pool) {
   return member.roles.includes('auditor') || member.pools.includes(pool);
 }
 
+export function releaseScope(state, actor, family) {
+  const member = actorOf(state, actor);
+  if (member.roles.includes('admin') || member.roles.includes('auditor')) return member;
+  ensure(member.pools.some((poolId) => state.roster.pools[poolId]?.family === family),
+    'scope', '不能查看该配置族的检验档案');
+  return member;
+}
+
+export function permitFamilyController(state, actor, family) {
+  const member = actorOf(state, actor);
+  ensure(member.roles.includes('controller'), 'scope', '办理人缺少独立批准职责');
+  ensure(member.pools.some((poolId) => state.roster.pools[poolId]?.family === family),
+    'scope', '批准人不属于该配置族的班组');
+  return member;
+}
+
 export function readThresholds(raw) {
   fields(raw, measureKeys);
   return { latency: int(raw.latency, 1, 12000), loss: int(raw.loss, 0, 9999) };
